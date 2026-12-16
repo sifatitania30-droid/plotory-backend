@@ -1,0 +1,16 @@
+
+services:
+  db:
+    image: postgres:16
+    container_name: plotory-db
+    environment:
+      POSTGRES_USER: plotory
+      POSTGRES_PASSWORD: plotory
+      POSTGRES_DB: plotory
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
