@@ -163,7 +163,14 @@ SYS_CONT = (
     'Bandingkan isi bab dengan profil karakter, bible, '
     'lokasi, dan alur. Laporkan hanya temuan yang punya '
     'bukti konkret dari teks bab. Jangan mengarang. '
-    'Balas hanya JSON valid.'
+    'Respons WAJIB berupa satu JSON object, bukan JSON array. '
+    'Gunakan tepat dua properti utama: summary dan findings. '
+    'summary harus berupa string. '
+    'findings harus berupa array berisi JSON object. '
+    'Setiap temuan harus memiliki type, severity, chapters, '
+    'evidence, dan suggestion. '
+    'Jika tidak ada temuan, gunakan findings berupa array kosong. '
+    'Jangan menambahkan markdown atau teks di luar JSON.'
 )
 
 
@@ -532,10 +539,35 @@ def analyze_story_continuity(ctx, a):
         temperature=0.1
     )
 
-    # temuan tanpa bukti dibuang agar laporan tidak berisi tebakan
+    # Pastikan hasil AI berupa dictionary
+    if isinstance(result, list):
+        if len(result) == 1 and isinstance(result[0], dict):
+            result = result[0]
+        else:
+            raise ValueError(
+                'Format hasil analisis AI tidak sesuai: '
+                'diharapkan JSON object, tetapi menerima list.'
+            )
+
+    if not isinstance(result, dict):
+        raise ValueError(
+            'Format hasil analisis AI harus berupa JSON object.'
+        )
+
+    # Pastikan findings berupa list
+    findings = result.get('findings', [])
+
+    if not isinstance(findings, list):
+        raise ValueError(
+            'Format findings harus berupa JSON array.'
+        )
+
+    # Ambil hanya temuan berbentuk object dengan bukti
     result['findings'] = [
-        f for f in result.get('findings', [])
-        if f.get('evidence') and f.get('chapters')
+        f for f in findings
+        if isinstance(f, dict)
+        and f.get('evidence')
+        and f.get('chapters')
     ]
 
     result['range'] = [first, last]
