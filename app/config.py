@@ -21,6 +21,10 @@ class Settings(BaseSettings):
 
     gemini_model: str = "gemini-3.5-flash-lite"
 
+    groq_api_key: str = ""
+
+    groq_model: str = "openai/gpt-oss-120b"
+
     agent_max_steps: int = 8
 
     approval_ttl_hours: int = 24
