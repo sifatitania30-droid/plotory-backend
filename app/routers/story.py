@@ -11,10 +11,17 @@ from app.services import story as s
 from app.uploads import delete_image, save_image
 
 
-router = APIRouter(tags=["story"])
+router = APIRouter(
+    tags=["story"],
+    responses=sc.STORY_ERROR_RESPONSES,
+)
 
 
-@router.post("/projects", status_code=201)
+@router.post(
+    "/projects",
+    status_code=201,
+    response_model=sc.ProjectCreatedOut,
+)
 def create_project(
     body: sc.ProjectIn,
     db: Session = Depends(get_db),
@@ -27,7 +34,7 @@ def create_project(
     )
 
 
-@router.get("/projects")
+@router.get("/projects", response_model=list[sc.ProjectListOut])
 def list_projects(
     db: Session = Depends(get_db),
     user=Depends(current_user)
@@ -35,7 +42,16 @@ def list_projects(
     return s.list_projects(db, user.id)
 
 
-@router.post("/projects/{pid}/cover")
+@router.post(
+    "/projects/{pid}/cover",
+    response_model=sc.PhotoOut,
+    responses={
+        413: {
+            "model": sc.ErrorOut,
+            "description": "Ukuran file melebihi batas.",
+        }
+    },
+)
 async def upload_project_cover(
     pid: str,
     file: UploadFile = File(...),
@@ -46,7 +62,7 @@ async def upload_project_cover(
     return await save_image(db, "project", pid, file)
 
 
-@router.delete("/projects/{pid}/cover")
+@router.delete("/projects/{pid}/cover", response_model=sc.DeletedOut)
 def remove_project_cover(
     pid: str,
     db: Session = Depends(get_db),
@@ -56,7 +72,7 @@ def remove_project_cover(
     return delete_image(db, "project", pid)
 
 
-@router.get("/projects/{pid}")
+@router.get("/projects/{pid}", response_model=sc.StoryContextOut)
 def project_context(
     pid: str,
     db: Session = Depends(get_db),
@@ -65,7 +81,7 @@ def project_context(
     return s.get_story_context(db, user.id, pid)
 
 
-@router.put("/projects/{pid}/bible")
+@router.put("/projects/{pid}/bible", response_model=sc.SavedOut)
 def put_bible(
     pid: str,
     body: sc.BibleIn,
@@ -82,7 +98,8 @@ def put_bible(
 
 @router.post(
     "/projects/{pid}/characters",
-    status_code=201
+    status_code=201,
+    response_model=sc.CharacterCreatedOut,
 )
 def add_character(
     pid: str,
@@ -98,7 +115,10 @@ def add_character(
     )
 
 
-@router.patch("/projects/{pid}/characters/{cid}")
+@router.patch(
+    "/projects/{pid}/characters/{cid}",
+    response_model=sc.CharacterUpdatedOut,
+)
 def patch_character(
     pid: str,
     cid: str,
@@ -115,7 +135,16 @@ def patch_character(
     )
 
 
-@router.post("/projects/{pid}/characters/{cid}/photo")
+@router.post(
+    "/projects/{pid}/characters/{cid}/photo",
+    response_model=sc.PhotoOut,
+    responses={
+        413: {
+            "model": sc.ErrorOut,
+            "description": "Ukuran file melebihi batas.",
+        }
+    },
+)
 async def upload_character_photo(
     pid: str,
     cid: str,
@@ -130,7 +159,10 @@ async def upload_character_photo(
     return await save_image(db, "character", cid, file)
 
 
-@router.delete("/projects/{pid}/characters/{cid}/photo")
+@router.delete(
+    "/projects/{pid}/characters/{cid}/photo",
+    response_model=sc.DeletedOut,
+)
 def remove_character_photo(
     pid: str,
     cid: str,
@@ -146,7 +178,8 @@ def remove_character_photo(
 
 @router.post(
     "/projects/{pid}/relationships",
-    status_code=201
+    status_code=201,
+    response_model=sc.IdOut,
 )
 def add_relationship(
     pid: str,
@@ -164,7 +197,8 @@ def add_relationship(
 
 @router.post(
     "/projects/{pid}/locations",
-    status_code=201
+    status_code=201,
+    response_model=sc.IdOut,
 )
 def add_location(
     pid: str,
@@ -181,7 +215,16 @@ def add_location(
     )
 
 
-@router.post("/projects/{pid}/locations/{lid}/photo")
+@router.post(
+    "/projects/{pid}/locations/{lid}/photo",
+    response_model=sc.PhotoOut,
+    responses={
+        413: {
+            "model": sc.ErrorOut,
+            "description": "Ukuran file melebihi batas.",
+        }
+    },
+)
 async def upload_location_photo(
     pid: str,
     lid: str,
@@ -196,7 +239,10 @@ async def upload_location_photo(
     return await save_image(db, "location", lid, file)
 
 
-@router.delete("/projects/{pid}/locations/{lid}/photo")
+@router.delete(
+    "/projects/{pid}/locations/{lid}/photo",
+    response_model=sc.DeletedOut,
+)
 def remove_location_photo(
     pid: str,
     lid: str,
@@ -210,7 +256,7 @@ def remove_location_photo(
     return delete_image(db, "location", lid)
 
 
-@router.put("/projects/{pid}/plot")
+@router.put("/projects/{pid}/plot", response_model=sc.PlotSavedOut)
 def put_plot(
     pid: str,
     body: sc.PlotIn,
@@ -226,7 +272,10 @@ def put_plot(
     )
 
 
-@router.get("/projects/{pid}/chapters")
+@router.get(
+    "/projects/{pid}/chapters",
+    response_model=list[sc.ChapterOut],
+)
 def list_chapters(
     pid: str,
     db: Session = Depends(get_db),
@@ -235,7 +284,7 @@ def list_chapters(
     return s.get_chapters(db, user.id, pid)
 
 
-@router.get("/projects/{pid}/chapters/{n}")
+@router.get("/projects/{pid}/chapters/{n}", response_model=sc.ChapterOut)
 def get_chapter(
     pid: str,
     n: int,
@@ -257,7 +306,10 @@ def get_chapter(
     return rows[0]
 
 
-@router.put("/projects/{pid}/chapters/{n}")
+@router.put(
+    "/projects/{pid}/chapters/{n}",
+    response_model=sc.ChapterSavedOut,
+)
 def put_chapter(
     pid: str,
     n: int,
@@ -277,7 +329,10 @@ def put_chapter(
     )
 
 
-@router.delete("/projects/{pid}/chapters/{n}")
+@router.delete(
+    "/projects/{pid}/chapters/{n}",
+    response_model=sc.ChapterDeletedOut,
+)
 def remove_chapter(
     pid: str,
     n: int,
@@ -295,7 +350,8 @@ def remove_chapter(
 
 
 @router.get(
-    "/projects/{pid}/chapters/{n}/versions"
+    "/projects/{pid}/chapters/{n}/versions",
+    response_model=list[sc.ChapterVersionOut],
 )
 def versions(
     pid: str,
@@ -312,7 +368,8 @@ def versions(
 
 
 @router.get(
-    "/projects/{pid}/chapters/{n}/compare"
+    "/projects/{pid}/chapters/{n}/compare",
+    response_model=sc.ChapterCompareOut,
 )
 def compare(
     pid: str,
@@ -333,7 +390,8 @@ def compare(
 
 
 @router.post(
-    "/projects/{pid}/chapters/{n}/rollback/{version}"
+    "/projects/{pid}/chapters/{n}/rollback/{version}",
+    response_model=sc.ChapterSavedOut,
 )
 def rollback(
     pid: str,
@@ -351,7 +409,10 @@ def rollback(
     )
 
 
-@router.get("/projects/{pid}/continuity-reports")
+@router.get(
+    "/projects/{pid}/continuity-reports",
+    response_model=list[sc.ContinuityReportOut],
+)
 def reports(
     pid: str,
     db: Session = Depends(get_db),
@@ -364,7 +425,23 @@ def reports(
     )
 
 
-@router.get("/projects/{pid}/export")
+@router.get(
+    "/projects/{pid}/export",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "File naskah dalam format Markdown.",
+            "content": {
+                "text/markdown": {
+                    "schema": {
+                        "type": "string",
+                        "format": "binary",
+                    }
+                }
+            },
+        }
+    },
+)
 def export(
     pid: str,
     db: Session = Depends(get_db),
@@ -383,7 +460,10 @@ def export(
     )
 
 
-@router.get("/projects/{pid}/audit")
+@router.get(
+    "/projects/{pid}/audit",
+    response_model=list[sc.AuditOut],
+)
 def audit_log(
     pid: str,
     db: Session = Depends(get_db),

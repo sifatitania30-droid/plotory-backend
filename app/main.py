@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
-from app import models
+from app import models, schemas
 from app.database import Base, engine
 from app.routers import auth, story, agent
 from app.services.story import ServiceError
@@ -60,7 +60,7 @@ async def service_error(
     )
 
 
-@app.get("/health")
+@app.get("/health", response_model=schemas.HealthOut)
 def health():
     return {
         "status": "ok"

@@ -13,7 +13,10 @@ from app.deps import current_user
 from app.services import story as s
 
 
-router = APIRouter(tags=["agent"])
+router = APIRouter(
+    tags=["agent"],
+    responses=sc.STORY_ERROR_RESPONSES,
+)
 
 
 class AgentRunBody(sc.AgentRunIn):
@@ -52,7 +55,7 @@ def task_out(db, t):
     }
 
 
-@router.post("/agent/run")
+@router.post("/agent/run", response_model=sc.AgentTaskOut)
 def run(
     body: AgentRunBody,
     db: Session = Depends(get_db),
@@ -68,7 +71,7 @@ def run(
     return task_out(db, task)
 
 
-@router.get("/agent/tasks/{task_id}")
+@router.get("/agent/tasks/{task_id}", response_model=sc.AgentTaskOut)
 def get_task(
     task_id: str,
     db: Session = Depends(get_db),
@@ -84,7 +87,10 @@ def get_task(
     return task_out(db, t)
 
 
-@router.get("/projects/{pid}/agent/tasks")
+@router.get(
+    "/projects/{pid}/agent/tasks",
+    response_model=list[sc.AgentTaskOut],
+)
 def list_tasks(
     pid: str,
     db: Session = Depends(get_db),
@@ -105,7 +111,7 @@ def list_tasks(
     ]
 
 
-@router.get("/approvals")
+@router.get("/approvals", response_model=list[sc.ApprovalOut])
 def list_approvals(
     status: str = "pending",
     project_id: Optional[str] = None,
@@ -132,7 +138,7 @@ def list_approvals(
     ]
 
 
-@router.post("/approvals/{aid}/approve")
+@router.post("/approvals/{aid}/approve", response_model=sc.ApprovalOut)
 def approve(
     aid: str,
     body: Optional[sc.DecisionIn] = None,
@@ -152,7 +158,7 @@ def approve(
     )
 
 
-@router.post("/approvals/{aid}/reject")
+@router.post("/approvals/{aid}/reject", response_model=sc.ApprovalOut)
 def reject(
     aid: str,
     db: Session = Depends(get_db),

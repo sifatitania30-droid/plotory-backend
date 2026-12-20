@@ -7,7 +7,16 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app.database import get_db
 from app.deps import current_user
-from app.schemas import RegisterIn
+from app.schemas import (
+    AUTH_ERROR_RESPONSES,
+    DeletedOut,
+    ErrorOut,
+    PhotoOut,
+    RegisterIn,
+    RegisterOut,
+    TokenOut,
+    UserProfileOut,
+)
 from app.security import (
     hash_password,
     verify_password,
@@ -23,7 +32,17 @@ router = APIRouter(
 
 
 # REGISTER
-@router.post("/register", status_code=201)
+@router.post(
+    "/register",
+    status_code=201,
+    response_model=RegisterOut,
+    responses={
+        409: {
+            "model": ErrorOut,
+            "description": "Email sudah terdaftar.",
+        }
+    },
+)
 def register(
     body: RegisterIn,
     db: Session = Depends(get_db)
@@ -58,7 +77,11 @@ def register(
 
 
 # LOGIN
-@router.post("/login")
+@router.post(
+    "/login",
+    response_model=TokenOut,
+    responses=AUTH_ERROR_RESPONSES,
+)
 def login(
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
@@ -83,7 +106,11 @@ def login(
 
 
 # PROFIL PENGGUNA YANG SEDANG LOGIN
-@router.get("/me")
+@router.get(
+    "/me",
+    response_model=UserProfileOut,
+    responses=AUTH_ERROR_RESPONSES,
+)
 def me(
     db: Session = Depends(get_db),
     user: m.User = Depends(current_user)
@@ -97,7 +124,11 @@ def me(
     }
 
 
-@router.post("/me/photo")
+@router.post(
+    "/me/photo",
+    response_model=PhotoOut,
+    responses=AUTH_ERROR_RESPONSES,
+)
 async def upload_photo(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -106,7 +137,11 @@ async def upload_photo(
     return await save_image(db, "user", user.id, file)
 
 
-@router.delete("/me/photo")
+@router.delete(
+    "/me/photo",
+    response_model=DeletedOut,
+    responses=AUTH_ERROR_RESPONSES,
+)
 def remove_photo(
     db: Session = Depends(get_db),
     user: m.User = Depends(current_user),
