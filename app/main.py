@@ -8,15 +8,24 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
 from app import models, schemas
-from app.database import Base, engine
-from app.routers import auth, story, agent
+from app.database import (
+    Base,
+    engine,
+    ensure_project_lifecycle_columns,
+    migrate_legacy_continuity_findings,
+    verify_database_encoding
+)
+from app.routers import auth, story, agent, conversation
 from app.services.story import ServiceError
 from app.config import settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    verify_database_encoding(engine)
     Base.metadata.create_all(engine)
+    ensure_project_lifecycle_columns(engine)
+    migrate_legacy_continuity_findings(engine)
     yield
 
 
@@ -70,6 +79,7 @@ def health():
 for r in (
     auth.router,
     story.router,
-    agent.router
+    agent.router,
+    conversation.router
 ):
     app.include_router(r)

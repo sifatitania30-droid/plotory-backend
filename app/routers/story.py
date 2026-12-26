@@ -42,6 +42,85 @@ def list_projects(
     return s.list_projects(db, user.id)
 
 
+@router.get(
+    "/projects/deleted",
+    response_model=list[sc.DeletedProjectOut],
+)
+def list_deleted_projects(
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.list_deleted_projects(db, user.id)
+
+
+@router.patch(
+    "/projects/{pid}",
+    response_model=sc.StoryProjectOut,
+)
+def patch_project(
+    pid: str,
+    body: sc.ProjectPatch,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.update_project(
+        db,
+        user.id,
+        pid,
+        **body.model_dump(exclude_unset=True)
+    )
+
+
+@router.put(
+    "/projects/{pid}/concept",
+    response_model=sc.SavedOut,
+)
+def put_project_concept(
+    pid: str,
+    body: sc.ConceptIn,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.save_story_concept(
+        db,
+        user.id,
+        pid,
+        body.concept
+    )
+
+
+@router.delete(
+    "/projects/{pid}",
+    response_model=sc.DeletedOut,
+)
+def delete_project(
+    pid: str,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.delete_project(
+        db,
+        user.id,
+        pid
+    )
+
+
+@router.post(
+    "/projects/{pid}/restore",
+    response_model=sc.StoryProjectOut,
+)
+def restore_project(
+    pid: str,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.restore_project(
+        db,
+        user.id,
+        pid
+    )
+
+
 @router.post(
     "/projects/{pid}/cover",
     response_model=sc.PhotoOut,
@@ -192,6 +271,44 @@ def add_relationship(
         user.id,
         pid,
         body.model_dump()
+    )
+
+
+@router.patch(
+    "/projects/{pid}/relationships/{rid}",
+    response_model=sc.CharacterUpdatedOut,
+)
+def patch_relationship(
+    pid: str,
+    rid: str,
+    body: sc.RelationshipPatch,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.update_relationship(
+        db,
+        user.id,
+        pid,
+        rid,
+        body.model_dump(exclude_unset=True)
+    )
+
+
+@router.delete(
+    "/projects/{pid}/relationships/{rid}",
+    response_model=sc.DeletedOut,
+)
+def remove_relationship(
+    pid: str,
+    rid: str,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.delete_relationship(
+        db,
+        user.id,
+        pid,
+        rid
     )
 
 
@@ -368,6 +485,26 @@ def versions(
 
 
 @router.get(
+    "/projects/{pid}/chapters/{n}/versions/{version}",
+    response_model=sc.ChapterVersionDetailOut,
+)
+def get_version(
+    pid: str,
+    n: int,
+    version: int,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.get_chapter_version(
+        db,
+        user.id,
+        pid,
+        n,
+        version
+    )
+
+
+@router.get(
     "/projects/{pid}/chapters/{n}/compare",
     response_model=sc.ChapterCompareOut,
 )
@@ -422,6 +559,46 @@ def reports(
         db,
         user.id,
         pid
+    )
+
+
+@router.get(
+    "/projects/{pid}/continuity-reports/{rid}",
+    response_model=sc.ContinuityReportOut,
+)
+def report_detail(
+    pid: str,
+    rid: str,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.get_continuity_report(
+        db,
+        user.id,
+        pid,
+        rid
+    )
+
+
+@router.patch(
+    "/projects/{pid}/continuity-reports/{rid}/findings/{fid}",
+    response_model=sc.ContinuityFindingOut,
+)
+def patch_continuity_finding(
+    pid: str,
+    rid: str,
+    fid: str,
+    body: sc.ContinuityFindingStatusIn,
+    db: Session = Depends(get_db),
+    user=Depends(current_user)
+):
+    return s.update_continuity_finding_status(
+        db,
+        user.id,
+        pid,
+        rid,
+        fid,
+        body.status
     )
 
 

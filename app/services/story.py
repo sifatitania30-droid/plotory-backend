@@ -4,7 +4,7 @@ import os
 from difflib import unified_diff
 from pathlib import Path
 
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, or_
 
 from app import models as m
 from app.config import settings
@@ -72,6 +72,11 @@ def own_project(db, user_id, project_id):
     if not project or project.user_id != user_id:
         raise ServiceError("Proyek tidak ditemukan")
 
+    if project.deleted_at is not None:
+        raise ServiceError(
+            "Proyek telah dihapus; pulihkan terlebih dahulu"
+        )
+
     return project
 
 # ==========================================
@@ -118,19 +123,143 @@ def list_projects(db, user_id):
 
     rows = db.scalars(
         select(m.StoryProject).where(
-            m.StoryProject.user_id == user_id
+            m.StoryProject.user_id == user_id,
+            m.StoryProject.deleted_at.is_(None)
         )
     ).all()
 
     return [
         {
-            **_d(project, ["id", "title", "genre", "format"]),
+            **_d(
+                project,
+                ["id", "title", "genre", "format", "is_completed"]
+            ),
             "cover_url": asset_url(
                 get_asset(db, "project", project.id)
             ),
         }
         for project in rows
     ]
+
+
+def list_deleted_projects(db, user_id):
+    rows = db.scalars(
+        select(m.StoryProject)
+        .where(
+            m.StoryProject.user_id == user_id,
+            m.StoryProject.deleted_at.is_not(None)
+        )
+        .order_by(m.StoryProject.deleted_at.desc())
+    ).all()
+
+    return [
+        {
+            **_d(
+                project,
+                [
+                    "id",
+                    "title",
+                    "genre",
+                    "format",
+                    "is_completed",
+                    "deleted_at"
+                ]
+            ),
+            "cover_url": asset_url(
+                get_asset(db, "project", project.id)
+            ),
+        }
+        for project in rows
+    ]
+
+
+# Memperbarui informasi proyek
+def update_project(
+    db,
+    user_id,
+    project_id,
+    **changes
+):
+
+    project = own_project(
+        db,
+        user_id,
+        project_id
+    )
+
+    allowed_fields = (
+        "title",
+        "genre",
+        "theme",
+        "target_reader",
+        "is_completed"
+    )
+
+    allowed = {
+        key: value
+        for key, value in changes.items()
+        if key in allowed_fields
+        and value is not None
+    }
+
+    if not allowed:
+        raise ServiceError(
+            "Tidak ada field proyek yang valid"
+        )
+
+    for key, value in allowed.items():
+        setattr(project, key, value)
+
+    db.commit()
+    db.refresh(project)
+
+    context = get_story_context(
+        db,
+        user_id,
+        project_id
+    )
+
+    return context["project"]
+
+
+def delete_project(db, user_id, project_id):
+    project = (
+        db.get(m.StoryProject, project_id)
+        if project_id
+        else None
+    )
+
+    if not project or project.user_id != user_id:
+        raise ServiceError("Proyek tidak ditemukan")
+
+    if project.deleted_at is None:
+        project.deleted_at = m.utcnow()
+        db.commit()
+
+    return {"deleted": True}
+
+
+def restore_project(db, user_id, project_id):
+    project = (
+        db.get(m.StoryProject, project_id)
+        if project_id
+        else None
+    )
+
+    if not project or project.user_id != user_id:
+        raise ServiceError("Proyek tidak ditemukan")
+
+    if project.deleted_at is None:
+        raise ServiceError("Proyek tidak dalam status terhapus")
+
+    project.deleted_at = None
+    db.commit()
+
+    return get_story_context(
+        db,
+        user_id,
+        project_id
+    )["project"]
 
 
 # Menyimpan konsep cerita
@@ -318,6 +447,120 @@ def create_relationship(
     }
 
 
+def _relationship(db, project_id, relationship_id):
+    relationship = db.scalar(
+        select(m.CharacterRelationship).where(
+            m.CharacterRelationship.id == relationship_id,
+            m.CharacterRelationship.project_id == project_id
+        )
+    )
+    if not relationship:
+        raise ServiceError("Relasi karakter tidak ditemukan")
+    return relationship
+
+
+def _relationship_data(relationship, fields=None):
+    fields = fields or [
+        "id",
+        "char_a_id",
+        "char_b_id",
+        "relation_type",
+        "description"
+    ]
+    return _d(relationship, fields)
+
+
+def get_relationship(db, user_id, project_id, relationship_id):
+    own_project(db, user_id, project_id)
+    return _relationship_data(
+        _relationship(db, project_id, relationship_id)
+    )
+
+
+def update_relationship(
+    db,
+    user_id,
+    project_id,
+    relationship_id,
+    changes
+):
+    own_project(db, user_id, project_id)
+    if not isinstance(changes, dict) or not changes:
+        raise ServiceError("Kirim minimal satu field relasi")
+
+    allowed_fields = {
+        "char_a_id",
+        "char_b_id",
+        "relation_type",
+        "description"
+    }
+    invalid_fields = set(changes) - allowed_fields
+    if invalid_fields:
+        raise ServiceError(
+            "Field relasi tidak dapat diubah: "
+            + ", ".join(sorted(invalid_fields))
+        )
+    if any(value is None for value in changes.values()):
+        raise ServiceError("Field relasi tidak boleh bernilai null")
+
+    relationship = _relationship(db, project_id, relationship_id)
+    before = _relationship_data(
+        relationship,
+        list(changes)
+    )
+
+    resulting_char_ids = {
+        "char_a_id": changes.get("char_a_id", relationship.char_a_id),
+        "char_b_id": changes.get("char_b_id", relationship.char_b_id)
+    }
+    for character_id in resulting_char_ids.values():
+        if not isinstance(character_id, str) or not character_id:
+            raise ServiceError("ID karakter relasi tidak valid")
+        character = db.scalar(
+            select(m.Character).where(
+                m.Character.id == character_id,
+                m.Character.project_id == project_id
+            )
+        )
+        if not character:
+            raise ServiceError(
+                "Karakter relasi tidak ditemukan pada proyek ini"
+            )
+
+    relation_type = changes.get("relation_type")
+    if relation_type is not None and (
+        not isinstance(relation_type, str)
+        or not relation_type.strip()
+    ):
+        raise ServiceError("Jenis relasi tidak boleh kosong")
+
+    description = changes.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ServiceError("Deskripsi relasi harus berupa teks")
+
+    for field, value in changes.items():
+        setattr(relationship, field, value)
+
+    db.commit()
+    db.refresh(relationship)
+    return {
+        "id": relationship.id,
+        "before": before,
+        "after": _relationship_data(
+            relationship,
+            list(changes)
+        )
+    }
+
+
+def delete_relationship(db, user_id, project_id, relationship_id):
+    own_project(db, user_id, project_id)
+    relationship = _relationship(db, project_id, relationship_id)
+    db.delete(relationship)
+    db.commit()
+    return {"deleted": True}
+
+
 # Menambahkan lokasi cerita
 def create_location(
     db,
@@ -396,6 +639,7 @@ def get_story_context(
                 "theme",
                 "target_reader",
                 "format",
+                "is_completed",
                 "concept"
             ]
         ) | {
@@ -424,6 +668,7 @@ def get_story_context(
             _d(
                 relationship,
                 [
+                    "id",
                     "char_a_id",
                     "char_b_id",
                     "relation_type",
@@ -480,6 +725,268 @@ def get_story_context(
                 m.Chapter.number
             )
         ]
+    }
+
+
+def get_plot_suggestion_context(
+    db,
+    user_id,
+    project_id
+):
+    project = own_project(db, user_id, project_id)
+    bible = db.scalar(
+        select(m.StoryBible).where(
+            m.StoryBible.project_id == project_id
+        )
+    )
+    plot = db.scalar(
+        select(m.PlotOutline).where(
+            m.PlotOutline.project_id == project_id
+        )
+    )
+    events = db.scalars(
+        select(m.StoryEvent)
+        .where(m.StoryEvent.project_id == project_id)
+        .order_by(m.StoryEvent.order_index)
+    ).all()
+    concept = (
+        project.concept
+        if isinstance(project.concept, dict)
+        else {}
+    )
+
+    return {
+        "project": _d(
+            project,
+            ["title", "genre", "theme", "format"]
+        ),
+        "story_bible": (
+            _d(bible, ["world", "rules", "notes"])
+            if bible else None
+        ),
+        "story_summary": {
+            "premise": concept.get("premise", ""),
+            "main_conflict": concept.get("main_conflict", ""),
+            "directions": concept.get("directions", [])
+        },
+        "plot_outline": plot.structure if plot else None,
+        "events": [
+            _d(event, [
+                "order_index",
+                "title",
+                "description",
+                "chapter_no",
+                "story_time"
+            ])
+            for event in events
+        ]
+    }
+
+
+def get_character_suggestion_context(
+    db,
+    user_id,
+    project_id,
+    character_id
+):
+    own_project(db, user_id, project_id)
+    if not character_id:
+        characters = db.scalars(
+            select(m.Character)
+            .where(m.Character.project_id == project_id)
+            .order_by(m.Character.name)
+        ).all()
+        relationships = db.scalars(
+            select(m.CharacterRelationship).where(
+                m.CharacterRelationship.project_id == project_id
+            )
+        ).all()
+        plot = db.scalar(
+            select(m.PlotOutline).where(
+                m.PlotOutline.project_id == project_id
+            )
+        )
+        events = db.scalars(
+            select(m.StoryEvent)
+            .where(m.StoryEvent.project_id == project_id)
+            .order_by(m.StoryEvent.order_index)
+        ).all()
+        names = [character.name.casefold() for character in characters]
+
+        return {
+            "characters": [
+                _d(character, CHARACTER_FIELDS)
+                for character in characters
+            ],
+            "relationships": [
+                _d(relation, [
+                    "char_a_id",
+                    "char_b_id",
+                    "relation_type",
+                    "description"
+                ])
+                for relation in relationships
+            ],
+            "plot_outline": plot.structure if plot else None,
+            "related_events": [
+                _d(event, ["title", "description", "chapter_no"])
+                for event in events
+                if any(
+                    name in (
+                        f"{event.title} {event.description}"
+                    ).casefold()
+                    for name in names
+                )
+            ]
+        }
+
+    character = db.scalar(
+        select(m.Character).where(
+            m.Character.id == character_id,
+            m.Character.project_id == project_id
+        )
+    )
+
+    if not character:
+        raise ServiceError("Karakter tidak ditemukan")
+
+    relationships = db.scalars(
+        select(m.CharacterRelationship)
+        .where(
+            m.CharacterRelationship.project_id == project_id,
+            or_(
+                m.CharacterRelationship.char_a_id == character_id,
+                m.CharacterRelationship.char_b_id == character_id
+            )
+        )
+    ).all()
+    other_ids = {
+        relation.char_b_id
+        if relation.char_a_id == character_id
+        else relation.char_a_id
+        for relation in relationships
+    }
+    other_characters = db.scalars(
+        select(m.Character).where(
+            m.Character.project_id == project_id,
+            m.Character.id.in_(other_ids)
+        )
+    ).all() if other_ids else []
+    plot = db.scalar(
+        select(m.PlotOutline).where(
+            m.PlotOutline.project_id == project_id
+        )
+    )
+    events = db.scalars(
+        select(m.StoryEvent)
+        .where(m.StoryEvent.project_id == project_id)
+        .order_by(m.StoryEvent.order_index)
+    ).all()
+    character_name = character.name.casefold()
+    related_events = [
+        _d(event, ["title", "description", "chapter_no"])
+        for event in events
+        if character_name in (
+            f"{event.title} {event.description}"
+        ).casefold()
+    ]
+
+    return {
+        "character": _d(character, CHARACTER_FIELDS),
+        "relationships": [
+            _d(relation, [
+                "char_a_id",
+                "char_b_id",
+                "relation_type",
+                "description"
+            ])
+            for relation in relationships
+        ],
+        "related_characters": [
+            _d(other, ["id", "name", "personality", "goal", "arc"])
+            for other in other_characters
+        ],
+        "plot_outline": plot.structure if plot else None,
+        "related_events": related_events
+    }
+
+
+def get_location_suggestion_context(
+    db,
+    user_id,
+    project_id,
+    location_id
+):
+    own_project(db, user_id, project_id)
+    if not location_id:
+        locations = db.scalars(
+            select(m.Location)
+            .where(m.Location.project_id == project_id)
+            .order_by(m.Location.name)
+        ).all()
+        plot = db.scalar(
+            select(m.PlotOutline).where(
+                m.PlotOutline.project_id == project_id
+            )
+        )
+        events = db.scalars(
+            select(m.StoryEvent)
+            .where(m.StoryEvent.project_id == project_id)
+            .order_by(m.StoryEvent.order_index)
+        ).all()
+        names = [location.name.casefold() for location in locations]
+
+        return {
+            "locations": [
+                _d(location, ["name", "description"])
+                for location in locations
+            ],
+            "plot_outline": plot.structure if plot else None,
+            "related_events": [
+                _d(event, ["title", "description", "chapter_no", "story_time"])
+                for event in events
+                if any(
+                    name in (
+                        f"{event.title} {event.description}"
+                    ).casefold()
+                    for name in names
+                )
+            ]
+        }
+
+    location = db.scalar(
+        select(m.Location).where(
+            m.Location.id == location_id,
+            m.Location.project_id == project_id
+        )
+    )
+
+    if not location:
+        raise ServiceError("Lokasi tidak ditemukan")
+
+    plot = db.scalar(
+        select(m.PlotOutline).where(
+            m.PlotOutline.project_id == project_id
+        )
+    )
+    events = db.scalars(
+        select(m.StoryEvent)
+        .where(m.StoryEvent.project_id == project_id)
+        .order_by(m.StoryEvent.order_index)
+    ).all()
+    location_name = location.name.casefold()
+    related_events = [
+        _d(event, ["title", "description", "chapter_no", "story_time"])
+        for event in events
+        if location_name in (
+            f"{event.title} {event.description}"
+        ).casefold()
+    ]
+
+    return {
+        "location": _d(location, ["name", "description"]),
+        "plot_outline": plot.structure if plot else None,
+        "related_events": related_events
     }
 
 # ==========================================
@@ -583,6 +1090,34 @@ def get_chapters(
     ]
 
 
+def get_chapters_in_range(
+    db,
+    user_id,
+    project_id,
+    first,
+    last
+):
+    own_project(db, user_id, project_id)
+
+    if first < 1 or last < first:
+        raise ServiceError("Rentang bab tidak valid")
+
+    chapters = db.scalars(
+        select(m.Chapter)
+        .where(
+            m.Chapter.project_id == project_id,
+            m.Chapter.number >= first,
+            m.Chapter.number <= last
+        )
+        .order_by(m.Chapter.number)
+    ).all()
+
+    return [
+        _d(chapter, ["number", "title", "content", "version_no"])
+        for chapter in chapters
+    ]
+
+
 # Mengambil satu bab berdasarkan nomor
 def _chapter(
     db,
@@ -591,10 +1126,12 @@ def _chapter(
 ):
 
     chapter = db.scalar(
-        select(m.Chapter).where(
+        select(m.Chapter)
+        .where(
             m.Chapter.project_id == project_id,
             m.Chapter.number == number
         )
+        .with_for_update()
     )
 
     if not chapter:
@@ -669,8 +1206,18 @@ def save_chapter(
 
     # Jika sudah ada, buat versi baru
     else:
+        resolved_title = title or chapter.title
 
-        chapter.title = title or chapter.title
+        if (
+            chapter.title == resolved_title
+            and chapter.content == content
+        ):
+            return {
+                "number": chapter.number,
+                "version_no": chapter.version_no
+            }
+
+        chapter.title = resolved_title
         chapter.content = content
         chapter.version_no += 1
 
@@ -725,10 +1272,44 @@ def list_versions(
         {
             "version_no": version.version_no,
             "source": version.source,
-            "note": version.note
+            "note": version.note,
+            "created_at": version.created_at
         }
         for version in versions
     ]
+
+
+# Mengambil isi lengkap satu versi bab
+def get_chapter_version(
+    db,
+    user_id,
+    project_id,
+    number,
+    version_no
+):
+
+    own_project(db, user_id, project_id)
+
+    chapter = _chapter(
+        db,
+        project_id,
+        number
+    )
+
+    version = _version(
+        db,
+        chapter,
+        version_no
+    )
+
+    return {
+        "version_no": version.version_no,
+        "title": version.title,
+        "content": version.content,
+        "source": version.source,
+        "note": version.note,
+        "created_at": version.created_at
+    }
 
 
 # Membandingkan dua versi bab
@@ -783,7 +1364,9 @@ def rollback_chapter(
     user_id,
     project_id,
     number,
-    version_no
+    version_no,
+    source="user",
+    note=None
 ):
 
     own_project(db, user_id, project_id)
@@ -808,8 +1391,12 @@ def rollback_chapter(
         number,
         version.title,
         version.content,
-        source="user",
-        note=f"Rollback ke versi {version_no}"
+        source=source,
+        note=(
+            note
+            if note is not None
+            else f"Rollback ke versi {version_no}"
+        )
     )
 
 
@@ -840,6 +1427,14 @@ def delete_chapter(
             m.ChapterVersion.chapter_id == chapter.id
         )
     )
+
+    conversations = db.scalars(
+        select(m.Conversation).where(
+            m.Conversation.chapter_id == chapter.id
+        )
+    ).all()
+    for conversation in conversations:
+        conversation.chapter_id = None
 
     db.delete(chapter)
     db.commit()
@@ -880,46 +1475,175 @@ def save_continuity_report(
         chapter_from=chapter_from,
         chapter_to=chapter_to,
         summary=summary,
-        findings=findings
+        findings=[]
     )
 
     db.add(report)
+    db.flush()
+
+    finding_rows = []
+    for finding in findings:
+        chapter_no = finding.get("chapter")
+        if isinstance(chapter_no, bool) or not isinstance(chapter_no, int):
+            chapter_no = None
+
+        row = m.ContinuityFinding(
+            report_id=report.id,
+            type=str(finding.get("type") or ""),
+            severity=str(finding.get("severity") or ""),
+            chapter_no=chapter_no,
+            quote=str(finding.get("quote") or ""),
+            chapters=finding.get("chapters") or [],
+            evidence=str(finding.get("evidence") or ""),
+            suggestion=str(finding.get("suggestion") or ""),
+            verified=bool(finding.get("verified", False)),
+            verification_error=str(
+                finding.get("verification_error") or ""
+            ),
+            actual_source_chapters=(
+                finding.get("actual_source_chapters") or []
+            ),
+            status="open"
+        )
+        db.add(row)
+        finding_rows.append(row)
+
     db.commit()
     db.refresh(report)
 
     return {
         "report_id": report.id,
-        "findings": len(findings)
+        "findings": len(finding_rows),
+        "finding_ids": [finding.id for finding in finding_rows]
     }
 
 
-# Mengambil semua laporan konsistensi
-def list_reports(
-    db,
-    user_id,
-    project_id
-):
+def _continuity_finding_out(finding):
+    return {
+        "id": finding.id,
+        "type": finding.type,
+        "severity": finding.severity,
+        "chapter": finding.chapter_no,
+        "quote": finding.quote,
+        "chapters": finding.chapters,
+        "evidence": finding.evidence,
+        "suggestion": finding.suggestion,
+        "verified": finding.verified,
+        "verification_error": finding.verification_error,
+        "actual_source_chapters": finding.actual_source_chapters,
+        "status": finding.status,
+        "created_at": finding.created_at,
+        "updated_at": finding.updated_at
+    }
 
+
+def _continuity_report_out(report, findings):
+    return {
+        "id": report.id,
+        "range": [
+            report.chapter_from,
+            report.chapter_to
+        ],
+        "summary": report.summary,
+        "findings": [
+            _continuity_finding_out(finding)
+            for finding in findings
+        ],
+        "created_at": report.created_at
+    }
+
+
+def _report_findings(db, report_ids):
+    if not report_ids:
+        return {}
+
+    rows = db.scalars(
+        select(m.ContinuityFinding)
+        .where(m.ContinuityFinding.report_id.in_(report_ids))
+        .order_by(
+            m.ContinuityFinding.created_at,
+            m.ContinuityFinding.id
+        )
+    ).all()
+    grouped = {report_id: [] for report_id in report_ids}
+    for finding in rows:
+        grouped[finding.report_id].append(finding)
+    return grouped
+
+
+# Mengambil semua laporan konsistensi
+def list_reports(db, user_id, project_id):
     own_project(db, user_id, project_id)
 
     reports = db.scalars(
-        select(m.ContinuityReport).where(
-            m.ContinuityReport.project_id == project_id
+        select(m.ContinuityReport)
+        .where(m.ContinuityReport.project_id == project_id)
+        .order_by(
+            m.ContinuityReport.created_at.desc(),
+            m.ContinuityReport.id
         )
     ).all()
+    grouped = _report_findings(
+        db,
+        [report.id for report in reports]
+    )
 
     return [
-        {
-            "id": report.id,
-            "range": [
-                report.chapter_from,
-                report.chapter_to
-            ],
-            "summary": report.summary,
-            "findings": report.findings
-        }
+        _continuity_report_out(report, grouped[report.id])
         for report in reports
     ]
+
+
+def get_continuity_report(db, user_id, project_id, report_id):
+    own_project(db, user_id, project_id)
+    report = db.scalar(
+        select(m.ContinuityReport).where(
+            m.ContinuityReport.id == report_id,
+            m.ContinuityReport.project_id == project_id
+        )
+    )
+    if not report:
+        raise ServiceError("Laporan konsistensi tidak ditemukan")
+
+    grouped = _report_findings(db, [report.id])
+    return _continuity_report_out(report, grouped[report.id])
+
+
+def update_continuity_finding_status(
+    db,
+    user_id,
+    project_id,
+    report_id,
+    finding_id,
+    status
+):
+    own_project(db, user_id, project_id)
+    if status not in ("open", "resolved", "dismissed"):
+        raise ServiceError("Status finding tidak valid")
+
+    report = db.scalar(
+        select(m.ContinuityReport).where(
+            m.ContinuityReport.id == report_id,
+            m.ContinuityReport.project_id == project_id
+        )
+    )
+    if not report:
+        raise ServiceError("Laporan konsistensi tidak ditemukan")
+
+    finding = db.scalar(
+        select(m.ContinuityFinding).where(
+            m.ContinuityFinding.id == finding_id,
+            m.ContinuityFinding.report_id == report.id
+        )
+    )
+    if not finding:
+        raise ServiceError("Finding tidak ditemukan")
+
+    finding.status = status
+    finding.updated_at = m.utcnow()
+    db.commit()
+    db.refresh(finding)
+    return _continuity_finding_out(finding)
 
 
 # ==========================================

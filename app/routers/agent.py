@@ -23,9 +23,13 @@ class AgentRunBody(sc.AgentRunIn):
     project_id: Optional[str] = None
 
 
-def approval_out(a):
+def approval_out(a, db):
+    task = db.get(m.AITask, a.task_id) if a.task_id else None
     return {
         "id": a.id,
+        "proposal_id": a.id,
+        "task_id": a.task_id,
+        "task_status": task.status if task else None,
         "tool": a.tool_name,
         "status": a.status,
         "project_id": a.project_id,
@@ -50,7 +54,7 @@ def task_out(db, t):
         "steps": t.steps,
         "final_answer": t.final_answer,
         "approvals": [
-            approval_out(a) for a in aps
+            approval_out(a, db) for a in aps
         ]
     }
 
@@ -133,7 +137,7 @@ def list_approvals(
     )
 
     return [
-        approval_out(a)
+        approval_out(a, db)
         for a in rows
     ]
 
@@ -154,7 +158,8 @@ def approve(
             aid,
             True,
             edited
-        )
+        ),
+        db
     )
 
 
@@ -170,5 +175,6 @@ def reject(
             user,
             aid,
             False
-        )
+        ),
+        db
     )

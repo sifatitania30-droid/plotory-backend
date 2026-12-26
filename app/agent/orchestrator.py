@@ -18,19 +18,40 @@ SYSTEM = (
 
     'Aturan: '
 
-    '(1) Ambil konteks dengan get_story_context sebelum '
-    'menganalisis atau mengusulkan. '
+    '(1) Pilih tool sesuai permintaan dan gunakan konteks sesempit '
+    'mungkin. Saran plot memakai generate_plot_outline; saran karakter '
+    'memakai suggest_character_development; saran lokasi memakai '
+    'suggest_location_development; kontinuitas memakai '
+    'analyze_story_continuity; analisis bab memakai analyze_chapter; '
+    'ringkasan memakai summarize_story. '
 
-    '(2) Kerjakan tugas bertahap sesuai rencana dan gunakan tool, '
+    '(2) Jangan mengambil semua isi bab untuk saran plot, karakter, '
+    'atau lokasi. Gunakan get_chapter_content hanya untuk nomor bab '
+    'yang diminta. Ringkas seluruh cerita hanya jika diminta secara '
+    'eksplisit dan kirim nomor bab yang relevan ke summarize_story. '
+    'Jika rentang atau nomor bab belum jelas, gunakan metadata bab dari '
+    'get_story_context; jangan mengambil isi bab untuk memilih nomor. '
+    'Untuk saran karakter atau lokasi tanpa target tertentu, gunakan '
+    'tool saran tanpa ID agar backend menyediakan konteks terbatas. '
+
+    '(3) Kerjakan tugas bertahap sesuai rencana dan gunakan tool, '
     'jangan menebak isi cerita. '
 
-    '(3) Tool yang mengubah data tidak langsung dijalankan: '
+    '(4) Untuk mengubah relasi, gunakan '
+    'update_character_relationship; untuk menghapus gunakan '
+    'delete_character_relationship. Baca get_story_context untuk '
+    'menemukan relationship_id dan jangan menebak ID. Penghapusan '
+    'relasi selalu menunggu persetujuan penulis. '
+
+    '(5) Tool yang mengubah data tidak langsung dijalankan: '
     'hasilnya pending_approval. Jangan memanggilnya ulang; '
     'jelaskan bahwa usulan menunggu persetujuan penulis. '
 
-    '(4) Jangan membuat temuan tanpa bukti bab. '
+    '(6) Untuk kontinuitas, tampilkan temuan sebagai terverifikasi '
+    'hanya jika verified bernilai true. Jangan menyajikan temuan '
+    'yang gagal validasi kutipan sebagai fakta. '
 
-    '(5) Jawab ringkas dalam Bahasa Indonesia: sebutkan tool '
+    '(7) Jawab ringkas dalam Bahasa Indonesia: sebutkan tool '
     'yang dipakai dan apa yang menunggu persetujuan.'
 )
 
@@ -95,7 +116,9 @@ def run_agent(
     db,
     user,
     instruction: str,
-    project_id=None
+    project_id=None,
+    conversation_history=None,
+    chapter_no=None
 ):
 
     # Memastikan proyek benar-benar milik pengguna
@@ -145,7 +168,45 @@ def run_agent(
             )
         )
 
+        if chapter_no is not None:
+            first += (
+                '\n\nPercakapan ini dikaitkan dengan Bab '
+                + str(chapter_no)
+                + '. Gunakan bab tersebut sebagai konteks '
+                'jika instruksi membutuhkannya.'
+            )
+
+        history = []
+        remaining_chars = 24000
+        for message in reversed((conversation_history or [])[-40:]):
+            content = message["content"]
+            if remaining_chars <= 0:
+                break
+            if len(content) > remaining_chars:
+                content = content[-remaining_chars:]
+            history.append({
+                "role": message["role"],
+                "content": content
+            })
+            remaining_chars -= len(content)
+        history.reverse()
+
         contents = [
+            types.Content(
+                role=(
+                    'model'
+                    if message['role'] == 'assistant'
+                    else 'user'
+                ),
+                parts=[
+                    types.Part.from_text(
+                        text=message['content']
+                    )
+                ]
+            )
+            for message in history
+        ]
+        contents.append(
             types.Content(
                 role='user',
                 parts=[
@@ -154,7 +215,7 @@ def run_agent(
                     )
                 ]
             )
-        ]
+        )
 
         # 2. Konfigurasi Gemini
         config = types.GenerateContentConfig(
@@ -208,14 +269,27 @@ def run_agent(
                 )
 
                 # Mencatat langkah agent
-                steps.append({
+                step = {
                     'tool': call.name,
                     'args': args,
                     'status': result['status'],
                     'approval_id': result.get(
                         'approval_id'
                     )
-                })
+                }
+                if step['approval_id']:
+                    step['proposal_id'] = step['approval_id']
+
+                data = result.get('data')
+                if isinstance(data, dict) and 'metadata' in data:
+                    step['metadata'] = data['metadata']
+                if (
+                    call.name == 'generate_chapter_draft'
+                    and result['status'] == 'ok'
+                ):
+                    step['draft_result'] = data
+
+                steps.append(step)
 
                 # Mengirim hasil tool kembali ke Gemini
                 parts.append(

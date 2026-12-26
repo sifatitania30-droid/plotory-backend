@@ -43,3 +43,33 @@ def test_chapter_comparison_keeps_the_public_from_field():
     schema = app.openapi()["components"]["schemas"]["ChapterCompareOut"]
     assert "from" in schema["properties"]
     assert "from_" not in schema["properties"]
+
+
+def test_continuity_findings_and_agent_progress_are_documented():
+    schema = app.openapi()
+    paths = schema["paths"]
+    assert "/projects/{pid}/continuity-reports/{rid}" in paths
+    assert (
+        "/projects/{pid}/continuity-reports/{rid}/findings/{fid}"
+        in paths
+    )
+    assert "patch" in paths[
+        "/projects/{pid}/continuity-reports/{rid}/findings/{fid}"
+    ]
+
+    approval = schema["components"]["schemas"]["ApprovalOut"]["properties"]
+    assert {"proposal_id", "task_id", "task_status"} <= approval.keys()
+    conversation = schema["components"]["schemas"][
+        "ConversationTurnOut"
+    ]["properties"]
+    assert {"task_status", "steps"} <= conversation.keys()
+
+
+def test_character_relationship_edit_and_delete_are_documented():
+    paths = app.openapi()["paths"]
+    assert "patch" in paths["/projects/{pid}/relationships/{rid}"]
+    assert "delete" in paths["/projects/{pid}/relationships/{rid}"]
+    relationship = app.openapi()["components"]["schemas"][
+        "RelationshipOut"
+    ]["properties"]
+    assert "id" in relationship

@@ -1,6 +1,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from app import models as m
 from app.config import settings
 from app.services import story as s
@@ -62,6 +64,31 @@ def _aware(dt):
         if dt.tzinfo
         else dt.replace(tzinfo=timezone.utc)
     )
+
+
+def _update_task_status(db, task_id):
+    if not task_id:
+        return
+
+    task = db.get(m.AITask, task_id)
+    if not task:
+        return
+
+    approvals = db.scalars(
+        select(m.ApprovalRequest).where(
+            m.ApprovalRequest.task_id == task_id
+        )
+    ).all()
+    if any(approval.status == "pending" for approval in approvals):
+        task.status = "waiting_approval"
+    elif any(
+        approval.status in ("rejected", "expired")
+        for approval in approvals
+    ):
+        task.status = "failed"
+    else:
+        task.status = "completed"
+
 
 def create_approval(ctx, tool, args):
 
@@ -132,6 +159,13 @@ def run_tool(ctx, name, args):
         }
 
     try:
+
+        if name != 'create_story_project':
+            s.own_project(
+                ctx.db,
+                ctx.user_id,
+                ctx.project_id
+            )
 
         # Jika membutuhkan approval,
         # jangan langsung jalankan handler
@@ -221,6 +255,8 @@ def decide(
     ):
 
         req.status = 'expired'
+        req.decided_at = now
+        _update_task_status(db, req.task_id)
         db.commit()
 
         raise s.ServiceError(
@@ -232,6 +268,7 @@ def decide(
 
         req.status = 'rejected'
         req.decided_at = now
+        _update_task_status(db, req.task_id)
 
         db.commit()
 
@@ -283,6 +320,13 @@ def decide(
     # Menjalankan handler setelah disetujui
     try:
 
+        if req.project_id:
+            s.own_project(
+                db,
+                user.id,
+                req.project_id
+            )
+
         output = tool.handler(
             ctx,
             args
@@ -309,6 +353,7 @@ def decide(
     }
 
     req.decided_at = now
+    _update_task_status(db, req.task_id)
 
     db.commit()
 

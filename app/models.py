@@ -7,10 +7,12 @@ from sqlalchemy import (
     String,
     Text,
     Integer,
+    Boolean,
     ForeignKey,
     DateTime,
     JSON,
-    UniqueConstraint
+    UniqueConstraint,
+    CheckConstraint
 )
 
 from sqlalchemy.orm import Mapped, mapped_column
@@ -95,6 +97,17 @@ class StoryProject(IdMixin, Base):
     target_reader: Mapped[str] = mapped_column(
         String(100),
         default=""
+    )
+
+    is_completed: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
+
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
     )
 
     format: Mapped[str] = mapped_column(
@@ -255,6 +268,9 @@ class Chapter(IdMixin, Base):
 class ChapterVersion(IdMixin, Base):
 
     __tablename__ = "chapter_versions"
+    __table_args__ = (
+        UniqueConstraint("chapter_id", "version_no"),
+    )
 
     chapter_id: Mapped[str] = fk("chapters")
 
@@ -295,6 +311,61 @@ class ContinuityReport(IdMixin, Base):
     )
 
 
+class ContinuityFinding(IdMixin, Base):
+
+    __tablename__ = "continuity_findings"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'resolved', 'dismissed')",
+            name="ck_continuity_finding_status"
+        ),
+    )
+
+    report_id: Mapped[str] = fk("continuity_reports")
+
+    type: Mapped[str] = mapped_column(Text, default="")
+
+    severity: Mapped[str] = mapped_column(Text, default="")
+
+    chapter_no: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True
+    )
+
+    quote: Mapped[str] = txt()
+
+    chapters: Mapped[list] = mapped_column(JSON, default=list)
+
+    evidence: Mapped[str] = txt()
+
+    suggestion: Mapped[str] = txt()
+
+    verified: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
+
+    verification_error: Mapped[str] = txt()
+
+    actual_source_chapters: Mapped[list] = mapped_column(
+        JSON,
+        default=list
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="open"
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow
+    )
+
+
 class AITask(IdMixin, Base):
 
     __tablename__ = "ai_tasks"
@@ -327,6 +398,46 @@ class AITask(IdMixin, Base):
         Text,
         nullable=True
     )
+
+
+class Conversation(IdMixin, Base):
+
+    __tablename__ = "conversations"
+
+    project_id: Mapped[str] = fk("story_projects")
+
+    chapter_id: Mapped[str | None] = mapped_column(
+        ForeignKey("chapters.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True
+    )
+
+    title: Mapped[str] = mapped_column(
+        String(200),
+        default="Percakapan baru"
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow
+    )
+
+
+class ConversationMessage(IdMixin, Base):
+
+    __tablename__ = "conversation_messages"
+
+    conversation_id: Mapped[str] = fk("conversations")
+
+    task_id: Mapped[str | None] = fk(
+        "ai_tasks",
+        nullable=True
+    )
+
+    role: Mapped[str] = mapped_column(String(20))
+
+    content: Mapped[str] = mapped_column(Text)
 
 
 class ApprovalRequest(IdMixin, Base):
