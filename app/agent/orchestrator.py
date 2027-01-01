@@ -191,6 +191,11 @@ def run_agent(
             remaining_chars -= len(content)
         history.reverse()
 
+        groq_messages = [
+            {"role": "system", "content": SYSTEM}
+        ]
+        groq_messages.extend(history)
+
         contents = [
             types.Content(
                 role=(
@@ -216,6 +221,21 @@ def run_agent(
                 ]
             )
         )
+        groq_messages.append({
+            "role": "user",
+            "content": first
+        })
+        groq_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters
+                }
+            }
+            for tool in REGISTRY.values()
+        ]
 
         # 2. Konfigurasi Gemini
         config = types.GenerateContentConfig(
@@ -230,47 +250,98 @@ def run_agent(
         )
 
         answer = ''
+        use_groq = False
+        gemini_tool_call_id = 0
 
         # 3. Loop pemanggilan tool
         for _ in range(settings.agent_max_steps):
 
-            resp = llm.client().models.generate_content(
-                model=settings.gemini_model,
-                contents=contents,
-                config=config
-            )
+            if use_groq:
+                groq_response = llm.generate_agent_with_groq(
+                    groq_messages,
+                    groq_tools
+                )
+                calls = groq_response["function_calls"]
+                answer = groq_response["text"]
+            else:
+                try:
+                    resp = llm.client().models.generate_content(
+                        model=settings.gemini_model,
+                        contents=contents,
+                        config=config
+                    )
+                except Exception as gemini_error:
+                    if not llm._should_fallback(gemini_error):
+                        raise
 
-            calls = resp.function_calls or []
+                    print(
+                        "Gemini mengalami gangguan sementara. "
+                        "Mencoba Groq sebagai fallback."
+                    )
+                    use_groq = True
+                    groq_response = llm.generate_agent_with_groq(
+                        groq_messages,
+                        groq_tools
+                    )
+                    calls = groq_response["function_calls"]
+                    answer = groq_response["text"]
+                else:
+                    calls = [
+                        {
+                            "name": call.name,
+                            "args": dict(call.args or {}),
+                            "id": None
+                        }
+                        for call in (resp.function_calls or [])
+                    ]
+                    answer = resp.text or ''
 
             # Jika Gemini tidak meminta tool lagi
             if not calls:
-                answer = resp.text or ''
                 break
 
-            # Menambahkan respons model secara utuh
-            # ke riwayat percakapan
-            contents.append(
-                resp.candidates[0].content
-            )
+            if use_groq:
+                groq_messages.append(groq_response["message"])
+            else:
+                contents.append(
+                    resp.candidates[0].content
+                )
+                gemini_tool_calls = []
+                for call in calls:
+                    gemini_tool_call_id += 1
+                    call["id"] = f"gemini_tool_{gemini_tool_call_id}"
+                    gemini_tool_calls.append({
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": json.dumps(
+                                call["args"],
+                                ensure_ascii=False
+                            )
+                        }
+                    })
+                groq_messages.append({
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": gemini_tool_calls
+                })
 
             parts = []
 
             # 4. Menjalankan setiap tool yang diminta
             for call in calls:
-
-                args = dict(
-                    call.args or {}
-                )
+                args = call["args"]
 
                 result = run_tool(
                     ctx,
-                    call.name,
+                    call["name"],
                     args
                 )
 
                 # Mencatat langkah agent
                 step = {
-                    'tool': call.name,
+                    'tool': call["name"],
                     'args': args,
                     'status': result['status'],
                     'approval_id': result.get(
@@ -284,7 +355,7 @@ def run_agent(
                 if isinstance(data, dict) and 'metadata' in data:
                     step['metadata'] = data['metadata']
                 if (
-                    call.name == 'generate_chapter_draft'
+                    call["name"] == 'generate_chapter_draft'
                     and result['status'] == 'ok'
                 ):
                     step['draft_result'] = data
@@ -292,19 +363,30 @@ def run_agent(
                 steps.append(step)
 
                 # Mengirim hasil tool kembali ke Gemini
-                parts.append(
-                    types.Part.from_function_response(
-                        name=call.name,
-                        response=result
+                if use_groq:
+                    groq_messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps(
+                            result,
+                            ensure_ascii=False
+                        )
+                    })
+                else:
+                    parts.append(
+                        types.Part.from_function_response(
+                            name=call["name"],
+                            response=result
+                        )
+                    )
+
+            if not use_groq:
+                contents.append(
+                    types.Content(
+                        role='user',
+                        parts=parts
                     )
                 )
-
-            contents.append(
-                types.Content(
-                    role='user',
-                    parts=parts
-                )
-            )
 
             # Menyimpan riwayat langkah
             task.steps = list(steps)

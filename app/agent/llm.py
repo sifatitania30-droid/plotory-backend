@@ -105,6 +105,46 @@ def _generate_with_groq(
     return data["choices"][0]["message"]["content"] or ""
 
 
+def generate_agent_with_groq(messages: list, tools: list) -> dict:
+    if not settings.groq_api_key:
+        raise RuntimeError(
+            "Groq API key belum dikonfigurasi."
+        )
+
+    response = httpx.post(
+        GROQ_URL,
+        headers={
+            "Authorization": f"Bearer {settings.groq_api_key}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": settings.groq_model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": 0.4
+        },
+        timeout=60.0
+    )
+    response.raise_for_status()
+    message = response.json()["choices"][0]["message"]
+
+    calls = []
+    for call in message.get("tool_calls", []):
+        function = call["function"]
+        calls.append({
+            "id": call["id"],
+            "name": function["name"],
+            "args": json.loads(function.get("arguments") or "{}")
+        })
+
+    return {
+        "message": message,
+        "text": message.get("content") or "",
+        "function_calls": calls
+    }
+
+
 def _generate(
     system: str,
     prompt: str,

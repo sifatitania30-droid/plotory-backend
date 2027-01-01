@@ -267,3 +267,53 @@ def test_agent_conversation_history_maps_assistant_to_model_role(
     assert captured["contents"][1].parts[0].text == "Jawaban lama"
     assert "Bab 1" in captured["contents"][2].parts[0].text
     assert task.final_answer == "Plo melanjutkan percakapan."
+
+
+def test_agent_falls_back_to_groq_when_gemini_quota_is_exceeded(
+    env,
+    monkeypatch
+):
+    _, db, user, project_id = env
+    captured = {}
+
+    class RateLimitError(Exception):
+        code = 429
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            raise RateLimitError("Gemini quota exceeded")
+
+    class FakeClient:
+        models = FakeModels()
+
+    def fake_groq(messages, tools):
+        captured["messages"] = messages
+        captured["tools"] = tools
+        return {
+            "message": {"role": "assistant", "content": "Jawaban dari Groq."},
+            "text": "Jawaban dari Groq.",
+            "function_calls": []
+        }
+
+    monkeypatch.setattr(orchestrator, "make_plan", lambda instruction: {})
+    monkeypatch.setattr(orchestrator.llm, "client", lambda: FakeClient())
+    monkeypatch.setattr(
+        orchestrator.llm,
+        "generate_agent_with_groq",
+        fake_groq
+    )
+
+    task = orchestrator.run_agent(
+        db,
+        user,
+        "Lanjutkan adegan",
+        project_id
+    )
+
+    assert task.status == "completed"
+    assert task.final_answer == "Jawaban dari Groq."
+    assert captured["messages"][-1] == {
+        "role": "user",
+        "content": "Instruksi: Lanjutkan adegan\n\nRencana: {}"
+    }
+    assert captured["tools"]
